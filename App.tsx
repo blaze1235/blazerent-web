@@ -14,11 +14,21 @@ import {
   TrendingDown, FileBarChart, Printer, Mail, Handshake, ChevronDown,
   User as UserIcon, Send, Check, AlertOctagon, HelpCircle, MessageSquare
 } from 'lucide-react';
-import { 
-  Product, Rental, User, Language, Transaction, 
+import {
+  Product, Rental, User, Language, Transaction,
   AdminAccount, AppMode, UserView, AdminView, Client, SystemLog, PromoCode, PartnerRequest, PartnerStatus
 } from './types';
 import { PRODUCTS, TRANSLATIONS, MOCK_CLIENTS, MOCK_LOGS, MOCK_PROMOS } from './constants';
+import {
+  api,
+  fallback,
+  mapCatalogToProduct,
+  mapAccountToAdminAccount,
+  mapOrderToRental,
+  mapApiTransaction,
+  mapApiUserToUser,
+  mapApiUserToClient,
+} from './api';
 import Layout from './components/Layout';
 import ProductCard from './components/ProductCard';
 import ActiveRentalCard from './components/ActiveRentalCard';
@@ -64,6 +74,7 @@ const App: React.FC = () => {
     autoSecurity: true
   });
 
+  const [products, setProducts] = useState<Product[]>(PRODUCTS);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [selectedAccount, setSelectedAccount] = useState<AdminAccount | null>(null);
   const [selectedDuration, setSelectedDuration] = useState<number>(1);
@@ -76,6 +87,52 @@ const App: React.FC = () => {
       setShowOnboarding(true);
     }
   }, []);
+
+  // ── Bootstrap: load user-facing data from the real backend ─────────────
+  useEffect(() => {
+    // Current user profile
+    api.getMe()
+      .then(u => setUser(mapApiUserToUser(u)))
+      .catch(() => {}); // keep mock user on error
+
+    // Marketplace products (game catalog)
+    api.getCatalog()
+      .then(data => setProducts(data.map(mapCatalogToProduct)))
+      .catch(() => setProducts(fallback.products()));
+
+    // User's active / past rentals
+    api.getMyOrders()
+      .then(data => setRentals(data.map(mapOrderToRental)))
+      .catch(() => setRentals(fallback.rentals()));
+
+    // User's transaction history
+    api.getMyTransactions()
+      .then(data => setTransactions(data.map(mapApiTransaction)))
+      .catch(() => {}); // keep mock transactions on error
+  }, []);
+
+  // ── Admin data: reload whenever the operator switches to admin mode ───────
+  useEffect(() => {
+    if (appMode !== 'admin') return;
+
+    api.getUsers()
+      .then(data => setClients(data.map(u => ({ ...mapApiUserToClient(u), type: 'User' as const }))))
+      .catch(() => setClients(fallback.clients()));
+
+    api.getAccounts()
+      .then(data => setAccounts(data.map(mapAccountToAdminAccount)))
+      .catch(() => setAccounts(fallback.accounts()));
+
+    // Refresh all orders for admin monitor view
+    api.getOrders()
+      .then(data => setRentals(data.map(mapOrderToRental)))
+      .catch(() => {});
+
+    // All transactions for finance panel
+    api.getTransactions()
+      .then(data => setTransactions(data.map(mapApiTransaction)))
+      .catch(() => {});
+  }, [appMode]);
 
   const handleOnboardingComplete = (updates?: Partial<User>) => {
     if (updates) {
@@ -792,7 +849,7 @@ const App: React.FC = () => {
           {userView === 'marketplace' && (
             <div className="space-y-8 animate-in slide-in-from-right duration-500 pb-12">
                <h1 className="text-4xl font-black uppercase italic tracking-tighter">Prime Inventory</h1>
-               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">{PRODUCTS.map(p => <ProductCard key={p.id} product={p} onClick={handleRentIntent} />)}</div>
+               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">{products.map(p => <ProductCard key={p.id} product={p} onClick={handleRentIntent} />)}</div>
             </div>
           )}
           {userView === 'feedback' && (

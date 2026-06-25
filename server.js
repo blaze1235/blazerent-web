@@ -62,15 +62,7 @@ async function loadAll() {
         o.discount                AS discount,
         o.promo_code              AS promo_code,
         ${TASH_TS('o.created_at')} AS created_at
-      FROM (
-        -- DEDUP: the Sheets->Postgres import can insert the same logical order
-        -- twice (orders has no unique business key). Treat (user, account,
-        -- created_at) as the identity of an order and keep a single row -- the
-        -- one with the highest paid_amount -- so revenue is never double-counted.
-        SELECT DISTINCT ON (user_id, account_id, created_at) *
-        FROM orders
-        ORDER BY user_id, account_id, created_at, paid_amount DESC NULLS LAST
-      ) o
+      FROM orders o
     `),
 
     // CUSTOMERS → users. is_admin is '' for real clients, '1' otherwise so the

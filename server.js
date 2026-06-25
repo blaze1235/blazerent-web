@@ -1,96 +1,121 @@
 const express = require('express');
-const { google } = require('googleapis');
+const { Pool } = require('pg');
 const NodeCache = require('node-cache');
 const path = require('path');
 
 const app = express();
 const cache = new NodeCache({ stdTTL: 60 });
 
-const SPREADSHEET_ID = '1Mr6-_zuiXThf1u1XipEvIN-fOMQrYhYkVfZ4GQnA9vQ';
-const CREDS_FILE = path.join(__dirname, '../finapp-credentials.json');
+// ─── PostgreSQL connection ───────────────────────────────────────────────────
+// Accepts the SQLAlchemy-style URL (postgresql+asyncpg://…) used by the bot and
+// normalises it to a libpq URL that node-postgres understands.
+const RAW_DATABASE_URL =
+  process.env.DATABASE_URL || 'postgresql://steam:steam@db:5432/steamrent';
 
-const authConfig = process.env.GOOGLE_CREDENTIALS_JSON
-  ? { credentials: JSON.parse(process.env.GOOGLE_CREDENTIALS_JSON), scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly'] }
-  : { keyFile: CREDS_FILE, scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly'] };
+const connectionString = RAW_DATABASE_URL
+  .replace(/^postgresql\+asyncpg:/, 'postgresql:')
+  .replace(/^postgres\+asyncpg:/, 'postgres:')
+  .replace(/^postgresql\+psycopg2?:/, 'postgresql:');
 
-const auth = new google.auth.GoogleAuth(authConfig);
+// Railway's *internal* network (…​.railway.internal) needs no SSL. Public proxy
+// hosts do — enable it via DATABASE_SSL=true or an sslmode=require in the URL.
+const useSsl =
+  process.env.DATABASE_SSL === 'true' || /sslmode=require/.test(RAW_DATABASE_URL);
+
+const pool = new Pool({
+  connectionString,
+  ssl: useSsl ? { rejectUnauthorized: false } : false,
+  max: 5,
+});
+
+pool.on('error', (e) => console.error('[pg pool]', e.message));
+
 app.use(express.static(__dirname));
 
-// ─── Sheets reader (deduplicates headers, strips secrets) ────────────────────
-async function getSheetData(range) {
-  const cached = cache.get(range);
+// ─── Data loader (Postgres → the same shape the analytics code expects) ──────
+// Tashkent (+05:00) wall-clock is baked into created_at as a string so the
+// downstream date-slicing logic stays byte-for-byte identical to the old
+// Google-Sheets version.
+const TASH_TS = (col) =>
+  `to_char(${col} AT TIME ZONE 'Asia/Tashkent', 'YYYY-MM-DD"T"HH24:MI:SS"+05:00"')`;
+
+async function loadAll() {
+  const cached = cache.get('__pgdata__');
   if (cached) return cached;
 
-  const sheets = google.sheets({ version: 'v4', auth });
-  const res = await sheets.spreadsheets.values.get({
-    spreadsheetId: SPREADSHEET_ID,
-    range,
-    valueRenderOption: 'FORMATTED_VALUE',
-  });
+  const [ordersR, customersR, kicksR, promosR] = await Promise.all([
+    // ORDERS → orders. Map the new status vocabulary back to what the
+    // analytics code keys off: active/completed/expired count as realised
+    // revenue ("completed"); pending_payment stays pending; cancelled is ignored.
+    pool.query(`
+      SELECT
+        CASE
+          WHEN o.status IN ('active', 'completed', 'expired') THEN 'completed'
+          WHEN o.status = 'pending_payment' THEN 'pending_payment'
+          ELSE o.status::text
+        END                       AS status,
+        o.user_id                 AS customer_id,
+        o.account_id              AS account_id,
+        o.paid_amount             AS paid_amount,
+        o.price                   AS price,
+        o.hours                   AS hours,
+        o.discount                AS discount,
+        o.promo_code              AS promo_code,
+        ${TASH_TS('o.created_at')} AS created_at
+      FROM orders o
+    `),
 
-  const values = res.data.values || [];
-  if (values.length < 2) { cache.set(range, []); return []; }
+    // CUSTOMERS → users. is_admin is '' for real clients, '1' otherwise so the
+    // existing realCustomers filter keeps working unchanged.
+    pool.query(`
+      SELECT
+        u.id                      AS id,
+        u.name                    AS name,
+        CASE WHEN u.role = 'client' THEN '' ELSE '1' END AS is_admin,
+        ${TASH_TS('u.created_at')} AS created_at
+      FROM users u
+    `),
 
-  const [rawHeaders, ...rows] = values;
-  const seen = {};
-  const headers = rawHeaders.map(h => {
-    const k = h.trim();
-    if (seen[k] !== undefined) { seen[k]++; return `${k}_${seen[k]}`; }
-    seen[k] = 0; return k;
-  });
+    // KICK_LOG → kick_log
+    pool.query(`
+      SELECT
+        k.result      AS result,
+        k.reason_code AS reason_code,
+        k.account_id  AS account_id
+      FROM kick_log k
+    `),
 
-  const data = rows.map(row => {
-    const obj = Object.fromEntries(headers.map((h, i) => [h, row[i] ?? null]));
-    // Never expose credentials
-    delete obj.password; delete obj.steam_password; delete obj.imap_pass;
-    return obj;
-  });
+    // PROMOS → promos
+    pool.query(`
+      SELECT
+        p.code                 AS code,
+        p.type::text           AS type,
+        p.value                AS value,
+        p.used_count           AS used_count,
+        p.max_uses             AS max_uses
+      FROM promos p
+    `),
+  ]);
 
-  cache.set(range, data);
+  const data = {
+    orders:    ordersR.rows,
+    customers: customersR.rows,
+    kicks:     kicksR.rows,
+    promos:    promosR.rows,
+  };
+  cache.set('__pgdata__', data);
   return data;
-}
-
-async function getTabNames() {
-  const cached = cache.get('__tabs__');
-  if (cached) return cached;
-  const sheets = google.sheets({ version: 'v4', auth });
-  const meta = await sheets.spreadsheets.get({ spreadsheetId: SPREADSHEET_ID });
-  const tabs = meta.data.sheets.map(s => s.properties.title);
-  cache.set('__tabs__', tabs, 300);
-  return tabs;
-}
-
-async function resolveTab(candidates) {
-  const tabs = await getTabNames();
-  for (const name of candidates) {
-    const match = tabs.find(t => t.toLowerCase() === name.toLowerCase());
-    if (match) return match;
-  }
-  return null;
 }
 
 // ─── /api/meta ────────────────────────────────────────────────────────────────
 app.get('/api/meta', async (req, res) => {
-  try { res.json({ tabs: await getTabNames() }); }
-  catch (e) { res.status(500).json({ error: e.message }); }
+  res.json({ source: 'postgres', tables: ['orders', 'users', 'kick_log', 'promos'] });
 });
 
 // ─── /api/data ────────────────────────────────────────────────────────────────
 app.get('/api/data', async (req, res) => {
   try {
-    const [ordersTab, custTab, kickTab, promoTab] = await Promise.all([
-      resolveTab(['ORDERS', 'Orders', 'orders']),
-      resolveTab(['CUSTOMERS', 'Customers', 'customers']),
-      resolveTab(['KICK_LOG', 'kick_log']),
-      resolveTab(['PROMOS', 'Promos', 'promos']),
-    ]);
-
-    const [orders, customers, kicks, promos] = await Promise.all([
-      ordersTab ? getSheetData(`${ordersTab}!A:Z`) : Promise.resolve([]),
-      custTab   ? getSheetData(`${custTab}!A:Z`)   : Promise.resolve([]),
-      kickTab   ? getSheetData(`${kickTab}!A:Z`)   : Promise.resolve([]),
-      promoTab  ? getSheetData(`${promoTab}!A:Z`)  : Promise.resolve([]),
-    ]);
+    const { orders, customers, kicks, promos } = await loadAll();
 
     const num = v => parseFloat(v) || 0;
 

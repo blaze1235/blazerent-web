@@ -8,9 +8,14 @@ const cache = new NodeCache({ stdTTL: 60 });
 
 // ─── PostgreSQL connection ───────────────────────────────────────────────────
 // Accepts the SQLAlchemy-style URL (postgresql+asyncpg://…) used by the bot and
-// normalises it to a libpq URL that node-postgres understands.
-const RAW_DATABASE_URL =
-  process.env.DATABASE_URL || 'postgresql://steam:steam@db:5432/steamrent';
+// normalises it to a libpq URL that node-postgres understands. The URL (with
+// credentials) must come from the environment — it is never hardcoded here.
+const RAW_DATABASE_URL = process.env.DATABASE_URL;
+
+if (!RAW_DATABASE_URL) {
+  console.error('[config] DATABASE_URL is not set — set it to your Postgres URL, e.g. postgresql://USER:PASS@db:5432/steamrent');
+  process.exit(1);
+}
 
 const connectionString = RAW_DATABASE_URL
   .replace(/^postgresql\+asyncpg:/, 'postgresql:')

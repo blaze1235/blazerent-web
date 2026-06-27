@@ -28,6 +28,7 @@ import {
   mapApiTransaction,
   mapApiUserToUser,
   mapApiUserToClient,
+  mapApiClientToClient,
 } from './api';
 import Layout from './components/Layout';
 import ProductCard from './components/ProductCard';
@@ -116,7 +117,7 @@ const App: React.FC = () => {
     if (appMode !== 'admin') return;
 
     api.getUsers()
-      .then(data => setClients(data.map(u => ({ ...mapApiUserToClient(u), type: 'User' as const }))))
+      .then(data => setClients(data.map(u => ({ ...mapApiClientToClient(u), type: 'User' as const }))))
       .catch(() => setClients(fallback.clients()));
 
     api.getAccounts()

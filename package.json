@@ -1,18 +1,14 @@
 {
-  "name": "blazerent-admin",
+  "name": "blazerent-analytics",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Analytics dashboard for the steam-rent admin panel, reading from PostgreSQL.",
+  "main": "analytics-router.js",
   "scripts": {
-    "start": "node server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node server.js"
   },
-  "keywords": [],
-  "author": "",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "cors": "^2.8.6",
     "express": "^5.2.1",
     "node-cache": "^5.1.2",
     "pg": "^8.13.1"
